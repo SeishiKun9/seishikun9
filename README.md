@@ -6,6 +6,6 @@
 
 [GitHub](https://github.com/SeishiKun9) · [Email](mailto:seishikun7@gmail.com) · [All Repositories](https://github.com/SeishiKun9?tab=repositories)
 
-**Repositories:** [EnchantVisuals](https://github.com/SeishiKun9/EnchantVisuals) · [KeyCleaner](https://github.com/SeishiKun9/KeyCleaner) · [seishikun9](https://github.com/SeishiKun9/seishikun9) · [Canvas-Notif](https://github.com/SeishiKun9/Canvas-Notif)
+**Repositories:** [OreBlockFinder](https://github.com/SeishiKun9/OreBlockFinder) · [EnchantVisuals](https://github.com/SeishiKun9/EnchantVisuals) · [KeyCleaner](https://github.com/SeishiKun9/KeyCleaner) · [seishikun9](https://github.com/SeishiKun9/seishikun9)
 
 </div>
