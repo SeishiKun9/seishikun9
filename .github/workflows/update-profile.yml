@@ -2,13 +2,14 @@ name: Update Universe Profile
 
 on:
   schedule:
-    # Refresh live commits, contributions, languages, and repos every 12 hours
-    - cron: "0 */12 * * *"
+    # Refresh live commits, contributions, languages, and repos every 6 hours
+    - cron: "0 */6 * * *"
   push:
     branches: [main, master]
     paths:
       - "profile.json"
       - "scripts/generate.py"
+      - ".github/workflows/update-profile.yml"
   workflow_dispatch:
 
 permissions:
@@ -23,7 +24,8 @@ jobs:
 
       - name: Generate animated universe SVGs
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # Add optional PROFILE_TOKEN secret (read:user + repo) to include private repo streak/contributions
+          GITHUB_TOKEN: ${{ secrets.PROFILE_TOKEN || secrets.GITHUB_TOKEN }}
         run: python3 scripts/generate.py
 
       - name: Verify generated SVGs

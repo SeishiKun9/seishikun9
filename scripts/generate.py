@@ -71,6 +71,7 @@ LANG_COLORS = {
 GRAPHQL_QUERY = """
 query($login: String!) {
   user(login: $login) {
+    createdAt
     name
     bio
     location
@@ -117,6 +118,7 @@ query($login: String!) {
           contributionDays {
             date
             contributionCount
+            contributionLevel
             weekday
           }
         }
@@ -125,6 +127,14 @@ query($login: String!) {
   }
 }
 """
+
+CONTRIB_LEVEL_MAP = {
+    "NONE": 0,
+    "FIRST_QUARTILE": 1,
+    "SECOND_QUARTILE": 2,
+    "THIRD_QUARTILE": 3,
+    "FOURTH_QUARTILE": 4,
+}
 
 
 def esc(text: Any) -> str:
@@ -165,26 +175,47 @@ def wrap_text(text: str, max_chars: int, max_lines: int = 2) -> list[str]:
     return lines[:max_lines]
 
 
-def compute_streaks(days: list[dict[str, Any]]) -> tuple[int, int]:
-    """Return (current_streak, longest_streak) from chronological contribution days."""
+def compute_streaks(days: list[dict[str, Any]], today: str | None = None) -> tuple[int, int]:
+    """Return (current_streak, longest_streak) from chronological contribution days.
+
+    Ignores trailing future dates padded by GitHub calendar weeks so an unfinished
+    day or week padding never zeros out an active streak.
+    """
     if not days:
         return 0, 0
-    ordered = sorted(days, key=lambda d: d["date"])
+    by_date: dict[str, int] = {}
+    for d in days:
+        date_str = d["date"]
+        if today and date_str > today:
+            continue
+        cnt = int(d.get("contributionCount", 0))
+        by_date[date_str] = max(by_date.get(date_str, 0), cnt)
+    if not by_date:
+        return 0, 0
+    ordered = [(dt.date.fromisoformat(k), v) for k, v in sorted(by_date.items())]
     longest = 0
     run = 0
-    for d in ordered:
-        if d["contributionCount"] > 0:
-            run += 1
+    prev_day: dt.date | None = None
+    for day, cnt in ordered:
+        if cnt > 0:
+            if prev_day is not None and (day - prev_day).days == 1:
+                run += 1
+            else:
+                run = 1
             if run > longest:
                 longest = run
         else:
             run = 0
+        prev_day = day
+
     idx = len(ordered) - 1
-    if idx >= 0 and ordered[idx]["contributionCount"] == 0:
+    if idx >= 0 and ordered[idx][1] == 0:
         idx -= 1
     current = 0
-    while idx >= 0 and ordered[idx]["contributionCount"] > 0:
+    expected_day = ordered[idx][0] if idx >= 0 else None
+    while idx >= 0 and ordered[idx][1] > 0 and ordered[idx][0] == expected_day:
         current += 1
+        expected_day -= dt.timedelta(days=1)
         idx -= 1
     return current, longest
 
@@ -219,8 +250,8 @@ def orbit_keyframes(
     return f"@keyframes {name} {{\n" + "\n".join(frames) + "\n}"
 
 
-def fetch_github_stats(username: str, token: str) -> dict[str, Any]:
-    payload = json.dumps({"query": GRAPHQL_QUERY, "variables": {"login": username}}).encode("utf-8")
+def _graphql(query: str, variables: dict[str, Any], token: str) -> dict[str, Any]:
+    payload = json.dumps({"query": query, "variables": variables}).encode("utf-8")
     req = urllib.request.Request(
         "https://api.github.com/graphql",
         data=payload,
@@ -235,15 +266,55 @@ def fetch_github_stats(username: str, token: str) -> dict[str, Any]:
         data = json.loads(resp.read().decode("utf-8"))
     if data.get("errors"):
         raise RuntimeError(f"GitHub GraphQL error: {data['errors']}")
-    user = (data.get("data") or {}).get("user")
+    return data.get("data") or {}
+
+
+def fetch_github_stats(username: str, token: str) -> dict[str, Any]:
+    user = _graphql(GRAPHQL_QUERY, {"login": username}, token).get("user")
     if not user:
         raise RuntimeError(f"GitHub user '{username}' not found")
+
+    now_utc = dt.datetime.now(dt.timezone.utc)
+    today_str = now_utc.strftime("%Y-%m-%d")
 
     cc = user["contributionsCollection"]
     cal = cc["contributionCalendar"]
     weeks = cal["weeks"]
-    flat_days = [d for w in weeks for d in w["contributionDays"]]
-    cur_streak, best_streak = compute_streaks(flat_days)
+    rolling_days = [d for w in weeks for d in w["contributionDays"]]
+
+    # Fetch every calendar year since account creation so all-time totals and streaks are exact
+    created_year = int((user.get("createdAt") or f"{now_utc.year}-01-01")[:4])
+    year_blocks = []
+    for yr in range(created_year, now_utc.year + 1):
+        start_iso = f"{yr}-01-01T00:00:00Z"
+        end_iso = now_utc.strftime("%Y-%m-%dT%H:%M:%SZ") if yr == now_utc.year else f"{yr}-12-31T23:59:59Z"
+        year_blocks.append(
+            f'y{yr}: contributionsCollection(from: "{start_iso}", to: "{end_iso}") {{ '
+            "totalCommitContributions totalPullRequestContributions totalIssueContributions "
+            "totalPullRequestReviewContributions restrictedContributionsCount "
+            "contributionCalendar { totalContributions weeks { contributionDays { date contributionCount } } } }"
+        )
+    yearly_query = "query($login: String!) { user(login: $login) { " + " ".join(year_blocks) + " } }"
+    yearly_user = _graphql(yearly_query, {"login": username}, token).get("user") or {}
+
+    all_days = list(rolling_days)
+    commits_all = prs_all = issues_all = reviews_all = contribs_all = 0
+    for yr in range(created_year, now_utc.year + 1):
+        ycc = yearly_user.get(f"y{yr}")
+        if not ycc:
+            continue
+        commits_all += ycc["totalCommitContributions"] + ycc.get("restrictedContributionsCount", 0)
+        prs_all += ycc["totalPullRequestContributions"]
+        issues_all += ycc["totalIssueContributions"]
+        reviews_all += ycc["totalPullRequestReviewContributions"]
+        ycal = ycc["contributionCalendar"]
+        contribs_all += ycal["totalContributions"]
+        for w in ycal["weeks"]:
+            all_days.extend(w["contributionDays"])
+
+    cur_streak, best_streak = compute_streaks(all_days, today=today_str)
+    commits_365 = cc["totalCommitContributions"] + cc.get("restrictedContributionsCount", 0)
+    contribs_365 = cal["totalContributions"]
 
     repos = [r for r in (user["repositories"]["nodes"] or []) if r]
     total_stars = sum(r.get("stargazerCount", 0) for r in repos)
@@ -265,12 +336,14 @@ def fetch_github_stats(username: str, token: str) -> dict[str, Any]:
 
     return {
         "live": True,
-        "updated_at": dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%d"),
-        "commits": cc["totalCommitContributions"] + cc.get("restrictedContributionsCount", 0),
-        "contributions": cal["totalContributions"],
-        "prs": cc["totalPullRequestContributions"],
-        "issues": cc["totalIssueContributions"],
-        "reviews": cc["totalPullRequestReviewContributions"],
+        "updated_at": today_str,
+        "commits": max(commits_all, commits_365),
+        "commits_365d": commits_365,
+        "contributions": max(contribs_all, contribs_365),
+        "contributions_365d": contribs_365,
+        "prs": max(prs_all, cc["totalPullRequestContributions"]),
+        "issues": max(issues_all, cc["totalIssueContributions"]),
+        "reviews": max(reviews_all, cc["totalPullRequestReviewContributions"]),
         "stars": total_stars,
         "repo_count": user["repositories"]["totalCount"],
         "followers": user["followers"]["totalCount"],
@@ -670,9 +743,11 @@ def render_universe(profile: dict[str, Any], stats: dict[str, Any]) -> str:
             f'stroke="{C_STAR_BLUE}" stroke-opacity="{0.52 if deg % 30 == 0 else 0.22}" stroke-width="{1.0 if deg % 30 == 0 else 0.6}"/>'
         )
 
+    commits_365 = stats.get("commits_365d", stats["commits"])
+    contribs_365 = stats.get("contributions_365d", stats["contributions"])
     telem_cards = [
-        ("COMMITS (YEAR)", fmt_num(stats["commits"]), "Code transmissions", C_STAR_BLUE, "commit"),
-        ("CONTRIBUTIONS", fmt_num(stats["contributions"]), "365-day activity", C_STAR_ICE, "nova"),
+        ("COMMITS", fmt_num(stats["commits"]), f"{fmt_num(commits_365)} in 365d", C_STAR_BLUE, "commit"),
+        ("CONTRIBUTIONS", fmt_num(stats["contributions"]), f"{fmt_num(contribs_365)} in 365d", C_STAR_ICE, "nova"),
         ("PRs & ISSUES", f"{fmt_num(stats['prs'])} / {fmt_num(stats['issues'])}", f"{fmt_num(stats['reviews'])} reviews", C_STAR_ROSE, "pr"),
         ("STARS & REPOS", f"{fmt_num(stats['stars'])} / {fmt_num(stats['repo_count'])}", f"{fmt_num(stats['followers'])} followers", C_STAR_WARM, "star"),
     ]
@@ -755,7 +830,10 @@ def render_universe(profile: dict[str, Any], stats: dict[str, Any]) -> str:
             wd = day["weekday"]
             x = gx + wi * step
             y = gy + wd * step
-            if cnt <= 0:
+            api_level = day.get("contributionLevel")
+            if api_level in CONTRIB_LEVEL_MAP:
+                lvl = CONTRIB_LEVEL_MAP[api_level]
+            elif cnt <= 0:
                 lvl = 0
             else:
                 ratio = cnt / max_day
@@ -1364,7 +1442,7 @@ def render_universe(profile: dict[str, Any], stats: dict[str, Any]) -> str:
     <!-- ==================== SECTOR 04: CONTRIBUTION STARFIELD & WAVE ==================== -->
     <g>
       <text x="46" y="{Y_CONTRIB + 28}" fill="{C_TEXT_PRI}" font-size="13.5" font-weight="700" letter-spacing="1.4" class="mono">04 // CONTRIBUTION STARFIELD</text>
-      <text x="810" y="{Y_CONTRIB + 28}" text-anchor="end" fill="{C_STAR_ICE}" font-size="11" font-weight="600" class="mono">{fmt_num(stats['contributions'])} stars ignited (365d)</text>
+      <text x="810" y="{Y_CONTRIB + 28}" text-anchor="end" fill="{C_STAR_ICE}" font-size="11" font-weight="600" class="mono">{fmt_num(contribs_365)} in 365d · {fmt_num(stats['contributions'])} all-time</text>
       <line x1="46" y1="{Y_CONTRIB + 39}" x2="810" y2="{Y_CONTRIB + 39}" stroke="{C_HUD_LINE}" stroke-width="0.8"/>
 
       <!-- Translucent Observatory Panel Backdrop for Heatmap + Wave -->
@@ -1498,9 +1576,56 @@ def run_self_checks() -> None:
         {"date": "2026-01-06", "contributionCount": 4},
         {"date": "2026-01-07", "contributionCount": 0},
     ]
-    assert compute_streaks(sample_days) == (2, 3), f"Unexpected streak: {compute_streaks(sample_days)}"
+    assert compute_streaks(sample_days, today="2026-01-07") == (2, 3), f"Unexpected streak: {compute_streaks(sample_days, today='2026-01-07')}"
+    # Future padded calendar day must not break an active streak
+    padded = sample_days + [{"date": "2026-01-08", "contributionCount": 0}]
+    assert compute_streaks(padded, today="2026-01-07") == (2, 3)
+    # Multi-year streak across Dec 31 -> Jan 1
+    cross_year = [
+        {"date": "2025-12-30", "contributionCount": 1},
+        {"date": "2025-12-31", "contributionCount": 2},
+        {"date": "2026-01-01", "contributionCount": 4},
+        {"date": "2026-01-01", "contributionCount": 0},  # duplicate zero from boundary overlap must not overwrite
+    ]
+    assert compute_streaks(cross_year, today="2026-01-01") == (3, 3)
+    # Non-contiguous gap must break streak
+    gapped = [
+        {"date": "2026-01-01", "contributionCount": 2},
+        {"date": "2026-01-03", "contributionCount": 2},
+    ]
+    assert compute_streaks(gapped, today="2026-01-03") == (1, 1)
 
     verify_svgs(OUTPUT_SVG)
+
+    # Verify GitHub API contributionLevel overrides naive cnt/max_day scaling
+    level_stats = {
+        "live": True,
+        "updated_at": "2026-12-18",
+        "commits": 150,
+        "commits_365d": 146,
+        "contributions": 167,
+        "contributions_365d": 163,
+        "prs": 1,
+        "issues": 0,
+        "reviews": 0,
+        "stars": 0,
+        "repo_count": 17,
+        "followers": 8,
+        "current_streak": 2,
+        "longest_streak": 3,
+        "weeks": [{
+            "contributionDays": [
+                {"date": "2026-12-16", "contributionCount": 3, "contributionLevel": "FOURTH_QUARTILE", "weekday": 3},
+                {"date": "2026-12-17", "contributionCount": 45, "contributionLevel": "FOURTH_QUARTILE", "weekday": 4},
+            ]
+        }],
+        "top_languages": [],
+        "repositories": [],
+    }
+    rendered_lvl = render_universe({"username": "SeishiKun9"}, level_stats)
+    ET.fromstring(rendered_lvl)
+    assert rendered_lvl.count('fill="#E2F0FF"') >= 3  # legend + both FOURTH_QUARTILE days
+    assert "163 in 365d · 167 all-time" in rendered_lvl
 
     # Edge-case injection & empty-stats render validation
     nasty_profile = {
