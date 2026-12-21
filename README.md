@@ -6,6 +6,6 @@
 
 [GitHub](https://github.com/SeishiKun9) · [Email](mailto:seishikun7@gmail.com) · [All Repositories](https://github.com/SeishiKun9?tab=repositories)
 
-**Repositories:** [OreBlockFinder](https://github.com/SeishiKun9/OreBlockFinder) · [EnchantVisuals](https://github.com/SeishiKun9/EnchantVisuals) · [KeyCleaner](https://github.com/SeishiKun9/KeyCleaner) · [seishikun9](https://github.com/SeishiKun9/seishikun9)
+**Repositories:** [OptimizeMC](https://github.com/SeishiKun9/OptimizeMC) · [OreBlockFinder](https://github.com/SeishiKun9/OreBlockFinder) · [EnchantVisuals](https://github.com/SeishiKun9/EnchantVisuals) · [KeyCleaner](https://github.com/SeishiKun9/KeyCleaner)
 
 </div>
