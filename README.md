@@ -6,6 +6,6 @@
 
 [GitHub](https://github.com/SeishiKun9) · [Email](mailto:seishikun7@gmail.com) · [All Repositories](https://github.com/SeishiKun9?tab=repositories)
 
-**Repositories:** [OptimizeMC](https://github.com/SeishiKun9/OptimizeMC) · [OreBlockFinder](https://github.com/SeishiKun9/OreBlockFinder) · [EnchantVisuals](https://github.com/SeishiKun9/EnchantVisuals) · [KeyCleaner](https://github.com/SeishiKun9/KeyCleaner)
+**Repositories:** [BeyBlade-Burst-Mod](https://github.com/SeishiKun9/BeyBlade-Burst-Mod) · [OptimizeMC](https://github.com/SeishiKun9/OptimizeMC) · [OreBlockFinder](https://github.com/SeishiKun9/OreBlockFinder) · [EnchantVisuals](https://github.com/SeishiKun9/EnchantVisuals)
 
 </div>
